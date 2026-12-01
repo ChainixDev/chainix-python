@@ -480,6 +480,7 @@ When a chain completes with `complete: True` and `success: False`, the `errorTyp
   - Tried to update a variable that doesn't exist in your chain
   - Missing required initial variables, or variables the chain doesn't have
   - Invalid variable names or values
+  - A step's input is larger than its model accepts: about 120,000 tokens, roughly 90,000 words, counting the step's instructions and examples. `errorDiagnosis` names the variable to shorten, and these runs aren't charged
   
 - **`function_call_error`**: Your registered function failed during execution
   - Function threw an exception
