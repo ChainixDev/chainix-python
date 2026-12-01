@@ -501,6 +501,7 @@ When a chain completes with `complete: True` and `success: False`, the `errorTyp
 - **`usage_limit_exceeded_error`**: The workspace's plan limits have been reached
   - Free plan: the month's 50 API runs are used up, or a run is too large for the free plan
   - Any plan: the month's tests in the app are used up (runs started from the app only)
+  - Any plan: a test run in the app grows larger than one standard $0.25 run. Run it through the API instead, where Team runs are billed by size
 
 - **`expired`**: The run had no activity for 24 hours (see [Run Expiry](#run-expiry))
   - Usually your code stopped before reporting back from a function call step
@@ -511,7 +512,8 @@ When a chain completes with `complete: True` and `success: False`, the `errorTyp
   - The run can't be continued: start a new one
 
 - **`unexpected_error`**: Internal server error (HTTP 500 equivalent)
-  - Catch-all for unexpected system failures
+  - Something went wrong on Chainix's side, not in your chain or your code
+  - These runs are never charged
   - Contact support if this occurs frequently
 
 #### Handling Different Error Types
@@ -638,28 +640,32 @@ Marks chain completion or stopping points.
 Always check the result structure properly:
 
 ```python
-result = client.run_chain(initial_variables)
+import requests
 
-if not result:
-    print("Chain execution failed - API or network error")
-    # Handle client-side error case
-elif result.get('complete') and result.get('success'):
-    print("Chain completed successfully!")
-    final_vars = result['data']['vars']
-    print(f"Final variables: {final_vars}")
-elif result.get('complete') and not result.get('success'):
-    print("Chain completed with errors")
-    error_info = result['data']['errorDiagnosis']
-    error_type = result['data']['errorType']
-    print(f"Error: {error_info} (Type: {error_type})")
+try:
+    result = client.run_chain(initial_variables)
+except TimeoutError:
+    # The client stopped waiting, but the run carries on in Chainix.
+    # Check the chain's logs page for how it ends
+    print("Chain is taking longer than max_wait_time")
+except requests.RequestException as e:
+    print(f"Couldn't reach Chainix: {e}")
 else:
-    print("Unexpected result format")
+    data = result.get('data', {})
+    if result.get('complete') and result.get('success'):
+        print("Chain completed successfully!")
+        print(f"Final variables: {data['vars']}")
+    else:
+        # Covers runs the server rejected (result has an 'error' key) and
+        # runs that failed partway (complete is True, success is False)
+        print(f"Chain failed: {data.get('errorDiagnosis')} "
+              f"(Type: {data.get('errorType')})")
 ```
 
 ### Best Practices for Result Handling
 
-1. **Always check for empty results first** before accessing any data
-2. **Check both `complete` and `success` fields** to understand the outcome
+1. **Catch `TimeoutError`**: it means the client stopped waiting, not that the run failed
+2. **Check both `complete` and `success` fields** to understand the outcome. Failures still return a result, with the reason in `data.errorDiagnosis` and `data.errorType`
 3. **Use `data.vars` for final variable values** - this is the main output
 4. **Access nested data safely** using `.get()` method or try/except blocks
 5. **Enable verbose mode during development** to see detailed execution logs
@@ -667,23 +673,21 @@ else:
 ```python
 def handle_chain_result(result):
     """Safely handle chain execution results"""
-    if not result:
-        return {"error": "Chain execution failed - API or network error"}
-    
-    if not result.get('complete'):
-        return {"error": "Chain did not complete"}
-    
-    if not result.get('success'):
-        error_diagnosis = result.get('data', {}).get('errorDiagnosis', 'Unknown error')
-        error_type = result.get('data', {}).get('errorType', 'Unknown')
+    data = result.get('data', {})
+
+    # Failures still return a result: a rejected run has an 'error' key,
+    # and a run that failed partway has complete True and success False
+    if not (result.get('complete') and result.get('success')):
+        error_diagnosis = data.get('errorDiagnosis', 'Unknown error')
+        error_type = data.get('errorType', 'Unknown')
         return {
             "error": f"Chain failed: {error_diagnosis}",
             "error_type": error_type
         }
-    
+
     # Success case
-    final_vars = result.get('data', {}).get('vars', {})
-    run_id = result.get('data', {}).get('runId')
+    final_vars = data.get('vars', {})
+    run_id = data.get('runId')
     
     return {
         "success": True,

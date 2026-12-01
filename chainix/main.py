@@ -162,7 +162,25 @@ class AsyncChainClient:
                 if status_data.get('status') == 'complete':
                     return status_data.get('result', {})
                 elif status_data.get('status') == 'failed':
-                    raise Exception(f"Chain failed: {status_data.get('result')}")
+                    # Something broke on Chainix's side: return the reason
+                    # like any other failed run instead of raising
+                    message = status_data.get('detail') or (
+                        "Something went wrong on Chainix's side while "
+                        "running this chain."
+                    )
+                    self._log(f"Chain failed: {message}")
+                    return {
+                        'error': message,
+                        'complete': True,
+                        'success': False,
+                        'data': {
+                            'success': False,
+                            'errorDiagnosis': message,
+                            'errorType': status_data.get(
+                                'errorType', 'unexpected_error'
+                            ),
+                        },
+                    }
 
                 # Chain is still running, wait
                 time.sleep(self.poll_interval)
