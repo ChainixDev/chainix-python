@@ -258,6 +258,48 @@ What to know:
 - **Your functions don't have a 24 hour limit to finish:** the 24 hours is how long a run can go with no activity at all. Keep functions fast regardless, since `run_chain()` waits for them.
 - **No need to wait:** you can cancel a waiting run yourself from the chain's logs page at any time.
 
+## Using Any Helpdesk
+
+The Zendesk template in the Chainix app sets up a chain's variables and webhook for you, but chains work with any helpdesk that can send a webhook when a ticket arrives, such as Freshdesk, Intercom, Help Scout or your own app. Connecting one takes four steps:
+
+1. **Create a blank chain** and add an initial variable for each ticket field it needs, such as `ticket_id`, `ticket_subject`, `ticket_body` and `customer_email`.
+2. **Run a small server** with the Chainix client that receives the webhook and starts the chain (example below).
+3. **In your helpdesk, add a webhook** that runs on new tickets and POSTs JSON to your server. Use your helpdesk's placeholders to fill in the ticket fields, with keys that exactly match your chain's initial variable names.
+4. **To act on the ticket**, like replying, tagging or adding a note, add function call steps to the chain and register functions that call your helpdesk's API.
+
+```python
+import threading
+from flask import Flask, request
+from chainix import AsyncChainClient
+
+CHAIN_VARIABLES = ['ticket_id', 'ticket_subject', 'ticket_body', 'customer_email']
+
+
+def send_reply(inputs):
+    # Call your helpdesk's API here, e.g. to post inputs['reply']
+    # on ticket inputs['ticket_id']
+    return {'success': True, 'vars_to_update': {}}
+
+
+client = AsyncChainClient(chain_id="your-chain-id", api_key="your-api-key")
+client.register_function("your-reply-step-id", send_reply)
+
+app = Flask(__name__)
+
+
+@app.post('/helpdesk/webhook')
+def helpdesk_webhook():
+    body = request.get_json()
+    variables = {name: str(body.get(name, '')) for name in CHAIN_VARIABLES}
+    # Helpdesks don't wait for the chain, so answer now and run it after
+    threading.Thread(target=client.run_chain, args=(variables,), daemon=True).start()
+    return {'received': True}
+```
+
+> **Verify your helpdesk's webhook signature** if it signs its webhooks, so only your helpdesk can start runs with your API key. Your helpdesk's docs explain how.
+
+Using a helpdesk we don't have a template for yet? Let us know at [support@chainix.ai](mailto:support@chainix.ai). It helps us decide which helpdesk to support next.
+
 ## Error Handling
 
 The client automatically handles several types of errors:

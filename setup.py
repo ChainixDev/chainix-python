@@ -5,9 +5,9 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name='chainix',
-    version='1.0.7',
+    version='1.0.8',
     author='Chainix',
-    author_email='jack@chainix.ai',
+    author_email='support@chainix.ai',
     description='A client library for executing asynchronous chains on chainix.ai with custom function callbacks',
     long_description=long_description,
     long_description_content_type="text/markdown",
