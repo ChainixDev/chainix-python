@@ -1,6 +1,10 @@
 import requests
 import time
-from typing import Dict, Callable, Any
+from typing import Any, Callable, Dict, Optional, Tuple
+
+# Chainix ends a run that has had no activity for this long, e.g. one paused
+# at a function call step whose code never reported back. Matches the server
+RUN_EXPIRY_HOURS = 24
 
 
 class AsyncChainClient:
@@ -67,6 +71,68 @@ class AsyncChainClient:
         """
         self.functions.update(functions)
     
+    def _error_result(self, response: requests.Response, action: str) -> Dict[str, Any]:
+        """
+        Log a rejected request and return it shaped like a failed run, so
+        callers can read the reason the same way as any other failure.
+        """
+        try:
+            error_data = response.json()
+        except ValueError:
+            error_data = {}
+        message = (
+            error_data.get('detail')
+            or error_data.get('error')
+            or f"HTTP {response.status_code}: {response.text[:200]}"
+        )
+        self._log(f"{action} failed: {message}")
+        data = error_data.get('data') or {}
+        data.setdefault('success', False)
+        data.setdefault('errorDiagnosis', message)
+        # e.g. 'validation_error', or 'expired' when reporting back to a run
+        # that expired
+        if error_data.get('errorType'):
+            data.setdefault('errorType', error_data['errorType'])
+        return {'error': message, 'data': data}
+
+    def _call_function(
+        self, function_id: str, name: Optional[str], arguments: Dict[str, Any]
+    ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
+        """
+        Run a registered function for a function call step.
+
+        Problems are reported back rather than raised, so the run ends as
+        failed with the reason instead of waiting forever.
+
+        Returns:
+            (success, vars_to_update, error message or None)
+        """
+        label = f"'{name}' ({function_id})" if name else f"'{function_id}'"
+        if function_id not in self.functions:
+            message = (
+                f"Function call step {label} isn't registered in your code. "
+                f"Register it with register_function('{function_id}', your_function)."
+            )
+            self._log(message)
+            return False, {}, message
+
+        try:
+            result = self.functions[function_id](arguments)
+        except Exception as e:
+            message = f"Function call step {label} raised {type(e).__name__}: {e}"
+            self._log(message)
+            return False, {}, message
+
+        if (not isinstance(result, dict) or 'success' not in result
+                or 'vars_to_update' not in result):
+            message = (
+                f"Function call step {label} must return a dictionary with "
+                f"'success' and 'vars_to_update' keys, got {result!r}."
+            )
+            self._log(message)
+            return False, {}, message
+        return result['success'], result['vars_to_update'], None
+
     def poll_chain_status(self, task_id: str) -> Dict[str, Any]:
         """
         Poll the server for chain status until completion or timeout.
@@ -104,7 +170,12 @@ class AsyncChainClient:
                 self._log(f"Error polling chain status: {e}")
                 time.sleep(self.poll_interval)
 
-        raise TimeoutError(f"Chain with run id {task_id} did not complete within {self.max_wait_time} seconds.")
+        raise TimeoutError(
+            f"Chain with task id {task_id} did not complete within "
+            f"{self.max_wait_time} seconds. The run carries on without this "
+            f"client: if it reaches a function call step, it waits there and "
+            f"expires after {RUN_EXPIRY_HOURS} hours with no response."
+        )
 
     def run_chain(
         self,
@@ -120,7 +191,9 @@ class AsyncChainClient:
             vars_to_update: Optional dictionary of variables to update during execution
             
         Returns:
-            Dictionary containing the final chain result
+            Dictionary containing the final chain result. If the server
+            rejects the run, e.g. for a missing initial variable, it has an
+            'error' key with the reason, and data['success'] is False.
         """
         url = f'{self.base_url}/api/run-chain/{self.chain_id}'
 
@@ -137,16 +210,7 @@ class AsyncChainClient:
 
         response = requests.post(url, json=payload, headers=self.headers)
         if not response.ok:
-            try:
-                error_data = response.json()
-                if error_data.get('detail'):
-                    self._log(f"Error: {error_data['detail']}")
-                    self._log(f"Response: {error_data}")
-                else:
-                    self._log(f"Response: {error_data}")
-            except:
-                self._log(f"Error {response.status_code}: {response.text}")
-            return {}
+            return self._error_result(response, "Starting the chain")
         
         initial_response = response.json()
         task_id = initial_response.get('data', {}).get('taskId')
@@ -166,50 +230,23 @@ class AsyncChainClient:
 
             returned_function_id = func_info.get('id')
             arguments = func_info.get('args')
-
-            if returned_function_id not in self.functions:
-                raise Exception(f"Function '{returned_function_id}' not implemented.")
-
-            function_to_call = self.functions[returned_function_id]
-            try:
-                result = function_to_call(arguments)
-            except Exception as e:
-                self._log(f"Function '{returned_function_id}' failed: {e}")
-                success = False
-                function_vars_to_update = {}
-            
-            else:
-                if not isinstance(result, dict):
-                    raise Exception(f"Function '{returned_function_id}' must return a dictionary, got {type(result)}")
-                    
-                if 'success' not in result:
-                    raise Exception(f"Function '{returned_function_id}' must return a dictionary with 'success' key to indicate if the function ran successfully.")
-                
-                if 'vars_to_update' not in result:
-                    raise Exception(f"Function '{returned_function_id}' must return a dictionary with 'vars_to_update' key. If there are no variables to update it should return an empty dictionary.")
-                
-                success = result['success']
-                function_vars_to_update = result['vars_to_update']
-                            
+            success, function_vars_to_update, error_message = self._call_function(
+                returned_function_id, func_info.get('name'), arguments
+            )
 
             payload = {
-                'run_id': run_id, 
+                'run_id': run_id,
                 'success': success,
                 'initial_run': False,
                 'vars_to_update': function_vars_to_update
             }
+            # Tell the server why, so the reason shows in the chain's logs
+            if error_message:
+                payload['error_message'] = error_message
 
             submit_resp = requests.post(url, json=payload, headers=self.headers)
             if not submit_resp.ok:
-                try:
-                    error_data = submit_resp.json()
-                    if error_data.get('detail'):
-                        self._log(f"Error submitting function result: {error_data['detail']}")
-                    else:
-                        self._log(f"Error response: {error_data}")
-                except:
-                    self._log(f"Error {submit_resp.status_code}: {submit_resp.text}")
-                return {}
+                return self._error_result(submit_resp, "Submitting the function result")
 
             submit_response = submit_resp.json()
             new_task_id = submit_response.get('data', {}).get('taskId')

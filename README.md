@@ -239,6 +239,25 @@ result = client.run_chain(
 )
 ```
 
+### Run Expiry
+
+When a run reaches a function call step, it pauses until your code runs the function and reports the result back. While `run_chain()` is running, the client does this for you automatically.
+
+> **A run that has no activity for 24 hours expires.** It ends with `errorType: 'expired'`, shows as **Expired** on the chain's logs page, and can't be continued.
+
+A run usually expires because your code stopped before reporting back, for example:
+
+- Your app crashed, restarted or was redeployed in the middle of a run
+- `run_chain()` raised a `TimeoutError` after `max_wait_time`. This only stops the client from waiting: the run itself carries on, and if it reaches a function call step it stays paused there until it expires
+- The function call step's ID isn't registered, so no function ran
+
+What to know:
+
+- **Reporting back too late fails.** If your code reports back to an expired run, `run_chain()` returns an error result with `errorType: 'expired'` (see [Error Cases](#error-cases)). Start a new run instead.
+- **Billing:** a run that expires while waiting on your function is billed like any other run, for the steps that already ran. A run that expires because it got stuck on Chainix's side is never billed.
+- **Your functions don't have a 24 hour limit to finish:** the 24 hours is how long a run can go with no activity at all. Keep functions fast regardless, since `run_chain()` waits for them.
+- **No need to wait:** you can cancel a waiting run yourself from the chain's logs page at any time.
+
 ## Error Handling
 
 The client automatically handles several types of errors:
@@ -377,9 +396,10 @@ result = client.run_chain({
                 }
             },
             {
+                'stepTitle': 'STOP',
                 'stepType': 'endpoint',
                 'res': {
-                    'explanation': 'Reached endpoint with id of "4c01ea23-di2i-3432-9gkf-38dkf8fcc8e"
+                    'explanation': 'Reached "STOP".'
                 }
             }
         ],
@@ -419,14 +439,38 @@ When a chain completes but with errors, it returns:
 
 ### Error Cases
 
-When errors occur during chain execution, the method returns an **empty dictionary** `{}`:
+When the server rejects a run, for example a missing initial variable, an invalid API key or a chain that doesn't exist, `run_chain` returns the reason instead of raising:
 
-- **API errors** (invalid API key, chain not found, etc.)
-- **Network errors** that persist after retries
-- **Client-side errors** (connection timeouts, invalid requests)
-- **Timeout errors** when the chain doesn't complete within `max_wait_time`
+```python
+{
+    'error': 'Missing initial variable: customer_email.',
+    'data': {
+        'success': False,
+        'errorDiagnosis': 'Missing initial variable: customer_email.',
+        'errorType': 'validation_error',
+        # ...plus the saved run's details when the server recorded one
+    }
+}
+```
 
-**Note:** When a chain completes but encounters errors during execution, it will still return a structured response with `complete: True` and `success: False`, along with error details in `errorDiagnosis` and `errorType`. The empty dictionary `{}` is only returned for client-side or API communication failures.
+Runs rejected for missing or unknown variables are also saved to the chain's logs page, with the variables that were sent, so you can see what went wrong without access to the caller's logs.
+
+When a chain runs but fails partway, the result has `complete: True` and `success: False`, with details in `errorDiagnosis` and `errorType`.
+
+If your code reports back to a run that already [expired](#run-expiry), the result has the same shape, with `errorType: 'expired'`:
+
+```python
+{
+    'error': "This run expired after 24 hours with no response from your code, so it can't continue. Start a new run instead.",
+    'data': {
+        'success': False,
+        'errorDiagnosis': "This run expired after 24 hours with no response from your code, so it can't continue. Start a new run instead.",
+        'errorType': 'expired'
+    }
+}
+```
+
+`run_chain` raises a `TimeoutError` if the chain doesn't finish within `max_wait_time`, and lets connection errors from `requests` propagate. A timeout only stops the client waiting: the run carries on, and expires if it's left waiting on a function call.
 
 ### Server-Side Error Types
 
@@ -434,7 +478,7 @@ When a chain completes with `complete: True` and `success: False`, the `errorTyp
 
 - **`validation_error`**: Invalid input provided (HTTP 400 equivalent)
   - Tried to update a variable that doesn't exist in your chain
-  - Missing required initial variables
+  - Missing required initial variables, or variables the chain doesn't have
   - Invalid variable names or values
   
 - **`function_call_error`**: Your registered function failed during execution
@@ -454,9 +498,18 @@ When a chain completes with `complete: True` and `success: False`, the `errorTyp
   - Too few of a decision step's 5 runs agreed on an answer, or a generate text step returned no value
   - Useful for triggering manual review or alternative workflows
 
-- **`usage_limit_exceeded_error`**: API usage limits have been reached
-  - Only applies to free accounts that exceed their daily spending limit
-  
+- **`usage_limit_exceeded_error`**: The workspace's plan limits have been reached
+  - Free plan: the month's 50 API runs are used up, or a run is too large for the free plan
+  - Any plan: the month's tests in the app are used up (runs started from the app only)
+
+- **`expired`**: The run had no activity for 24 hours (see [Run Expiry](#run-expiry))
+  - Usually your code stopped before reporting back from a function call step
+  - The run can't be continued: start a new one
+
+- **`cancelled`**: Someone cancelled the run from the chain's logs page
+  - Only runs that haven't finished can be cancelled
+  - The run can't be continued: start a new one
+
 - **`unexpected_error`**: Internal server error (HTTP 500 equivalent)
   - Catch-all for unexpected system failures
   - Contact support if this occurs frequently
@@ -575,7 +628,7 @@ Marks chain completion or stopping points.
     'stepTitle': 'Chain Complete',
     'updatedVars': {},
     'res': {
-        'explanation': 'Reached endpoint with id of "end_success"'
+        'explanation': 'Reached "Chain Complete".'
     }
 }
 ```
