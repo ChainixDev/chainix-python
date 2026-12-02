@@ -117,7 +117,7 @@ Your functions **must** return a dictionary with exactly two keys:
 ```python
 {
     'success': bool,                  # True if function executed successfully, False otherwise
-    'vars_to_update': dict[str, str]  # Dictionary of variables to update in the chain (keys and values must be strings, can be empty)
+    'vars_to_update': dict[str, Any]  # Variables to update in the chain (can be empty). Each value must match its variable's type
 }
 ```
 
@@ -125,7 +125,19 @@ Your functions **must** return a dictionary with exactly two keys:
 
 **Important**: The keys in `vars_to_update` **must** exactly match the variable names you defined in your chain on chainix.ai. Only variables that exist in your chain can be updated. If you try to update a variable that doesn't exist in your chain, the chain will fail.
 
-**Important**: The keys and values in `vars_to_update` **must** be strings. If a key or value is not a string, the chain will fail.
+### Variable Types
+
+Each variable in your chain has a type, set on chainix.ai. Values you pass to `run_chain` and return in `vars_to_update` **must** match it, or the chain will fail:
+
+| Type | Python value | Example |
+| --- | --- | --- |
+| string | `str` | `'cancelled'` |
+| boolean | `bool` | `True` |
+| number | `int` or `float` | `42`, `3.5` |
+
+Values are not converted for you: `'false'` is text, not a boolean, so it fails for a boolean variable. A value of the wrong type ends the run, and `run_chain()` returns the reason under `error`. Your functions receive values with the same types, so a boolean input arrives as `True` or `False`.
+
+A boolean or number variable that no step has set yet is `None`. A string variable that no step has set yet is `''`.
 
 ### Example Function Structure
 
@@ -143,7 +155,7 @@ def cancel_order(inputs):
                 'success': True,
                 'vars_to_update': {
                     'order_status': 'cancelled',        # Must match variable name in your chain
-                    'escalated_to_manager': 'yes'       # Must match variable name in your chain
+                    'escalated_to_manager': True        # A boolean variable
                 }
             }
         elif customer_upset == 'no':
@@ -481,7 +493,7 @@ When a chain completes but with errors, it returns:
 
 ### Error Cases
 
-When the server rejects a run, for example a missing initial variable, an invalid API key or a chain that doesn't exist, `run_chain` returns the reason instead of raising:
+When the server rejects a run, for example a missing initial variable, a value of the wrong type, an invalid API key or a chain that doesn't exist, `run_chain` returns the reason instead of raising:
 
 ```python
 {
